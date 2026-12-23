@@ -13,8 +13,13 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 import os
 
+from dotenv import load_dotenv
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Load backend/.env for local development / simple deployments.
+load_dotenv(BASE_DIR / '.env')
 
 
 # Quick-start development settings - unsuitable for production
@@ -44,6 +49,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'corsheaders',
     'translator',
+    'telegram_bot',
     ]
 
 MIDDLEWARE = [
@@ -138,8 +144,16 @@ if cors_allowed.strip():
 else:
     CORS_ALLOW_ALL_ORIGINS = True
 
+# Telegram bot integration (optional). The bot is inactive unless TELEGRAM_BOT_TOKEN is set.
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+# Comma-separated chat IDs allowed to use the bot. Empty = allow all chats.
+TELEGRAM_ALLOWED_CHAT_IDS = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "")
+TELEGRAM_RATE_LIMIT_PER_HOUR = int(os.getenv("TELEGRAM_RATE_LIMIT_PER_HOUR", "10"))
+TELEGRAM_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("TELEGRAM_RATE_LIMIT_WINDOW_SECONDS", "3600"))
+
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_BROWSER_XSS_FILTER = True
-    SECURE_CONTENT_TYPE_NOSNIFF = True 
+    SECURE_CONTENT_TYPE_NOSNIFF = True

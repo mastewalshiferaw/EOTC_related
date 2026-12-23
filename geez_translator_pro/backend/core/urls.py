@@ -10,4 +10,5 @@ urlpatterns = [
     path('healthz/', HealthCheckView.as_view(), name='healthz'),
     path('health/', HealthCheckView.as_view(), name='health'),
     path('api/', include('translator.urls')),
+    path('api/', include('telegram_bot.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
