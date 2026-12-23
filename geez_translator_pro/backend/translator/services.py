@@ -23,6 +23,11 @@ for p in DEFAULT_TESSERACT_PATHS:
         pytesseract.pytesseract.tesseract_cmd = p
         break
 
+# Optional: allow deployments to point to a custom tessdata directory.
+_tessdata_prefix = os.getenv("TESSDATA_PREFIX", "").strip()
+if _tessdata_prefix:
+    os.environ["TESSDATA_PREFIX"] = _tessdata_prefix
+
 _gemini_client = None
 
 def get_gemini_client():

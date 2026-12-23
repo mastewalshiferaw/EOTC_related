@@ -252,6 +252,19 @@ def process_photo_message(message: dict, user: TelegramUser) -> None:
         req.input_char_count = len(ocr_text)
         req.ocr_text = ocr_text
 
+        if ocr_text.startswith('OCR Pipeline Error:') or ocr_text.startswith('OCR error:'):
+            stop_typing.set()
+            req.status = 'error'
+            req.error_message = ocr_text[:1000]
+            req.save(update_fields=['input_char_count', 'ocr_text', 'status', 'error_message'])
+            _safe_delete_message(chat_id, status_message_id)
+            send_message(
+                chat_id,
+                "OCR failed on the server (Tesseract language/config issue). Please contact the admin.\n\n"
+                "Admin hint: install Amharic tessdata (amh.traineddata) and make sure Tesseract can find it.",
+            )
+            return
+
         if len(ocr_text) < MIN_OCR_CHARS:
             stop_typing.set()
             req.status = 'ocr_empty'
