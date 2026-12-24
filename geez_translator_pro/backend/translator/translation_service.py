@@ -4,6 +4,10 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from pathlib import Path
+from .canonical import (
+    CANONICAL_LORDS_PRAYER_AMHARIC,
+    find_canonical_match,
+)
 from .ethiopian_numbers import (
     normalize_ethiopian_numbers,
     extract_geez_number_mappings,
@@ -49,11 +53,33 @@ def strip_translation_preamble(text):
     return PREAMBLE_RE.sub('', text, count=1)
 
 
-def sanitize_translation_text(text):
+_ETHIOPIC_PUNCTUATION_SPACE_RE = re.compile(r'\s+([፡።፣፤፥፦፧፨])')
+_ETHIOPIC_TRAILING_EXCLAMATION_RE = re.compile(r'(?<=[\u1200-\u137F])\s*!+')
+
+
+def normalize_ethiopic_punctuation(text, drop_exclamations=False, strip_whitespace=True):
+    """Attach Ethiopic punctuation to the preceding word and tidy spaces.
+
+    Models often emit "ይቀደስ ።" (space before ።) or add "!" to sacred text.
+    Church Amharic/Ge'ez punctuation is attached directly to the word.
+    Set strip_whitespace=False when normalizing individual stream chunks so the
+    leading space that joins two chunks is preserved.
+    """
+    if not text:
+        return ""
+    cleaned = _ETHIOPIC_PUNCTUATION_SPACE_RE.sub(r'\1', text)
+    cleaned = re.sub(r'[ \t]{2,}', ' ', cleaned)
+    if drop_exclamations:
+        cleaned = _ETHIOPIC_TRAILING_EXCLAMATION_RE.sub('', cleaned)
+    return cleaned.strip() if strip_whitespace else cleaned
+
+
+def sanitize_translation_text(text, normalize_punctuation=True, drop_exclamations=False):
     """
     Cleans up common LLM artifacts:
     1. Removes degenerate repeating loops (consecutive duplicate phrases/sentences).
     2. Strips conversational preambles (e.g., 'እነሆ ትርጉሙ:', 'Here is the translation:').
+    3. Normalizes Ethiopic punctuation spacing (no space before ። ፡ ፣ ፤ ፥).
 
     Note: loop collapsing needs a unit of at least 6 characters repeated three
     times in total, so short-token stutter ("ሰላም ሰላም ሰላም") is deliberately kept —
@@ -64,7 +90,10 @@ def sanitize_translation_text(text):
     # Remove consecutive repeating phrases/sentences (at least 6 chars repeated 2+ times)
     pattern = r'(.{6,}?)\s*(?:\1\s*){2,}'
     cleaned = re.sub(pattern, r'\1 ', text)
-    return strip_translation_preamble(cleaned).strip()
+    result = strip_translation_preamble(cleaned).strip()
+    if normalize_punctuation:
+        result = normalize_ethiopic_punctuation(result, drop_exclamations=drop_exclamations)
+    return result
 
 
 RELIGIOUS_PATTERNS = [
@@ -91,6 +120,16 @@ def is_religious_context(text: str) -> bool:
 
 
 def build_system_prompt(source, target):
+    canonical_example = ""
+    if source.strip().lower().startswith("ge'ez") and target.strip().lower() == "amharic":
+        canonical_example = (
+            "\n\n7. CANONICAL FEW-SHOT (Ge'ez Lord's Prayer -> church-approved Amharic):\n"
+            "Ge'ez: አቡነ ዘበሰማያት ይቀደስ ስምከ። ትምጣ መንግሥትከ። ይሁን ፈቃድከ ...\n"
+            f"Approved Amharic:\n{CANONICAL_LORDS_PRAYER_AMHARIC}\n"
+            "When this or another well-known fixed EOTC prayer appears, reproduce the "
+            "established church-approved target-language wording, NOT a fresh literal rendering.\n"
+        )
+
     return (
         f"You are a revered linguist, master philologist, and scholar of Ethiopian Semitic languages, "
         f"specializing in Classical Ge'ez (ግዕዝ), Amharic (አማርኛ), and English, with deep mastery of "
@@ -104,6 +143,9 @@ def build_system_prompt(source, target):
         "   - AUTOMATIC SACRED DETECTION: Any Ge'ez text drawn from or resembling EOTC liturgical traditions—including "
         "Mahlet (ማኅሌት), Mahlete Tsige (ማኅሌተ ጽጌ), Wereb (ወረብ), Deggwa / Tsome Deggwa (ድጓ / ጾመ ድጓ), Ziq (ዚቅ), "
         "Mawaddis (መዋድስ), Qine (ቅኔ), Malk'a (መልክዕ), Saqoqawa Dengel (ሰቆቃወ ድንግል), or Widase Maryam (ውዳሴ ማርያም)—MUST be treated as Sacred Liturgical Poetry.\n"
+        "   - CANONICAL FIXED TEXTS: For well-known fixed EOTC prayers, scripture, and creeds (e.g., the Lord's Prayer / "
+        "አባታችን, Hail Mary, Nicene Creed, Psalms, Gospel passages), reproduce the established church-approved wording in "
+        f"{target} rather than inventing a new translation. Never re-translate fixed prayers word by word.\n"
         "   - THEOLOGICAL TYPOLOGY (ANDEMTA): Do NOT translate liturgical poetry literally as secular or botanical nature texts. Recognize canonical EOTC typology:\n"
         "     * In Marian hymns (e.g., Mahlete Tsige), images of flowers (ጽጌ), plants, vines (ሐረገ ወይን), fleece (ጸምር), dew (ጠል), dawn, and gardens refer typologically to the Holy Theotokos (St. Mary) and our Lord Jesus Christ.\n"
         "     * Translate with standard EOTC liturgical terminology and reverence (e.g., 'ጸባዖት' -> 'የሠራዊት ጌታ / Lord of Hosts', 'ምልእተ ጸጋ' -> 'ጸጋን የተመላሽ / Full of Grace', 'ሰአሊ ለነ' -> 'አማልጂን / ለምኚልን', 'ይስረይ ለነ ኃጣውኢነ' -> 'ኃጢአታችንን ያስተሰርይልን ዘንድ').\n"
@@ -113,15 +155,18 @@ def build_system_prompt(source, target):
         "   - Only apply secular registers to clearly profane, conversational, administrative, legal, or modern everyday texts that lack ecclesiastical vocabulary.\n"
         "   - For purely secular texts, do NOT inject pious blessings or religious phrasing where none exists.\n\n"
         "4. TARGET LANGUAGE STYLISTIC PURITY:\n"
-        "   - When Target is Amharic (አማርኛ): Use traditional church Amharic phrasing for liturgical works (በኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተክርስቲያን የትርጓሜና የማኅሌት ሥርዓት መሠረት); use natural modern Amharic for secular works.\n"
+        "   - When Target is Amharic (አማርኛ): Use traditional church Amharic phrasing for liturgical works (በኢትዮጵያ ኦርቶዶክስ ተዋሕዶ ቤተክርስቲያን የትርጓሜና የማኅሌት ሥርዓት መሠረት); use natural modern Amharic for secular works. Render meaning in natural Amharic word order; NEVER mirror Ge'ez word or clause order (e.g. write 'መንግሥትህ ትምጣ', not 'ትምጣ መንግሥትህ').\n"
         "   - When Target is Classical Ge'ez (ግዕዝ): Output pure Classical Ge'ez grammar, vocabulary, and Fidel. Never mix Amharic loanwords or modern syntax into Ge'ez.\n"
         "   - When Target is English: Use elevated, reverent ecclesiastical English (reminiscent of liturgical hymnals) for church texts, and clear, idiomatic English for secular texts.\n\n"
         "5. NUMERAL TRANSLATION RULES:\n"
         "   - Classical Ge'ez numerals: ፩=1, ፪=2, ፫=3, ፬=4, ፭=5, ፮=6, ፯=7, ፰=8, ፱=9, ፲=10, ፳=20, ፴=30, ፵=40, ፶=50, ፷=60, ፸=70, ፹=80, ፺=90, ፻=100, ፼=10,000.\n"
         "   - Ge'ez -> Amharic / English: Translate ALL Ge'ez numerals into standard Arabic digits (e.g., 'ምዕራፍ ፩' -> 'ምዕራፍ 1' or 'Chapter 1', '፲፭' -> '15'). NEVER leave raw Ge'ez numerals in Amharic or English output.\n"
         "   - English / Amharic -> Ge'ez: Translate ALL Arabic numbers into authentic Ge'ez numerals (e.g., '1' -> '፩', '12' -> '፲፪', '100' -> '፻').\n\n"
-        "6. STRUCTURE:\n"
-        "   - Preserve original hymnal verse meter, poetic line breaks, and punctuation (፡ ፣ ፤ ፥ ።)."
+        "6. FIDELITY & STRUCTURE:\n"
+        "   - Never add, omit, or merge words or clauses. Preserve doxologies, closing 'አሜን', and every phrase exactly in meaning (e.g. keep 'ኃይል ክብር ምስጋና' — do not drop 'ክብር'; use the church wording 'የዕለት እንጀራችንን', not a generic substitute).\n"
+        "   - Preserve poetic line breaks and stanza structure. Do NOT copy the source's word order or punctuation spacing.\n"
+        "   - In Amharic or English output, attach Ethiopic punctuation (፡ ፣ ፤ ፥ ።) directly to the preceding word with NO space before it, and never add exclamation marks or punctuation absent from the source. When the target is Ge'ez, preserve Ge'ez punctuation marks themselves.\n"
+        + canonical_example
     )
 
 
@@ -160,7 +205,7 @@ def translate_with_gemini(text, source, target):
         ),
     )
     res = response.text.strip() if response.text else ""
-    cleaned = sanitize_translation_text(res)
+    cleaned = sanitize_translation_text(res, drop_exclamations=is_religious_context(text))
     return normalize_ethiopian_numbers(cleaned, source, target)
 
 
@@ -183,13 +228,14 @@ def translate_with_groq(text, source, target):
     )
     msg = response.choices[0].message
     content = msg.content or ""
-    cleaned = sanitize_translation_text(content)
+    cleaned = sanitize_translation_text(content, drop_exclamations=is_religious_context(text))
     return normalize_ethiopian_numbers(cleaned, source, target)
 
 
 def translate_flexible(text, source, target, provider=None):
     """
     Unified dual-provider translation:
+    - Human-verified canonical passages are returned verbatim (no LLM call)
     - Supports 'gemini' and 'groq'
     - Real-time live inference on every request (no stale cache)
     - Automatically falls back to the other provider if one encounters rate-limits or errors
@@ -198,6 +244,11 @@ def translate_flexible(text, source, target, provider=None):
         return ""
 
     cleaned_text = text.strip()
+    canonical = find_canonical_match(cleaned_text, source, target)
+    if canonical:
+        print(f"Canonical approved passage matched ({canonical.match_type}): {canonical.title}")
+        return canonical.approved_translation
+
     preferred_provider = str(provider or os.getenv("LLM_PROVIDER", "gemini")).lower()
 
     # Call AI Provider with auto-fallback
@@ -305,6 +356,14 @@ def _split_off_numeral_tail(text):
     return text[:cut], text[cut:]
 
 
+def _split_off_trailing_space(text):
+    """Hold back trailing spaces so ' ።' split across chunks can be normalized."""
+    match = re.search(r'[ \t]+$', text)
+    if not match:
+        return text, ""
+    return text[:match.start()], text[match.start():]
+
+
 def postprocess_translation_stream(chunks, source, target):
     """Apply the batch path's post-processing to a chunk stream.
 
@@ -333,20 +392,29 @@ def postprocess_translation_stream(chunks, source, target):
 
         pending += chunk
         ready, pending = _split_off_numeral_tail(pending)
+        ready, held_space = _split_off_trailing_space(ready)
+        pending = held_space + pending
         if ready:
-            yield normalize_ethiopian_numbers(ready, source, target)
+            yield normalize_ethiopic_punctuation(
+                normalize_ethiopian_numbers(ready, source, target),
+                strip_whitespace=False,
+            )
 
     if not started:
         # Whole response was shorter than the preamble decision window.
         pending += strip_translation_preamble(head)
 
     if pending:
-        yield normalize_ethiopian_numbers(pending, source, target)
+        yield normalize_ethiopic_punctuation(
+            normalize_ethiopian_numbers(pending, source, target),
+            strip_whitespace=False,
+        )
 
 
 def translate_stream_flexible(text, source, target, provider=None):
     """
     Streaming generator for live translation:
+    - Human-verified canonical passages are yielded verbatim (no LLM call)
     - Yields text tokens/chunks in real time
     - Supports Gemini and Groq with automatic fallback
     """
@@ -354,6 +422,12 @@ def translate_stream_flexible(text, source, target, provider=None):
         return
 
     cleaned_text = text.strip()
+    canonical = find_canonical_match(cleaned_text, source, target)
+    if canonical:
+        print(f"Canonical approved passage matched ({canonical.match_type}): {canonical.title}")
+        yield canonical.approved_translation
+        return
+
     preferred_provider = str(provider or os.getenv("LLM_PROVIDER", "gemini")).lower()
 
     if preferred_provider == "groq":

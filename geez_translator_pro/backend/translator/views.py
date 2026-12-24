@@ -8,6 +8,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from .services import perform_hybrid_ocr, restore_fidel_ocr_text
+from .canonical import find_canonical_match
 from .translation_service import translate_flexible, translate_stream_flexible
 
 
@@ -109,6 +110,14 @@ class TranslateFlexibleView(APIView):
         provider = request.data.get('provider')
         
         translation = translate_flexible(text, source, target, provider=provider)
+        canonical = find_canonical_match(text.strip(), source, target)
+        if canonical:
+            return Response({
+                "translation": translation,
+                "provider": "canonical",
+                "canonical_title": canonical.title,
+                "canonical_match": canonical.match_type,
+            })
         active_provider = provider or os.getenv("LLM_PROVIDER", "gemini")
         return Response({"translation": translation, "provider": active_provider})
 

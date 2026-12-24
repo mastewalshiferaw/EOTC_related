@@ -709,3 +709,169 @@ class DeskewImageTests(TestCase):
         self.assertEqual(result.shape, img.shape)
         self.assertIsNotNone(result)
 
+
+GE_EZ_LORDS_PRAYER = """አቡነ ዘበሰማያት ይቀደስ ስምከ።
+ትምጣ መንግሥትከ።
+ይሁን ፈቃድከ ከመ አብረ ሰማይ ውስተ ዝንቡእ እንዘ በምድር።
+የዕለተ እንጀራነ ስጠን ዛሬ።
+ወይቅር ለነ ኃጣውኢነ እንዘ እንም ይቅር ንሕን ወለ ያገቡን።
+ወኢትአግብነን እነ ወደ ፈተና።
+አላ አድነን እምኩሉ እኩል።
+አሜን።"""
+
+
+class CanonicalPassageTests(TestCase):
+    def test_seed_contains_approved_lords_prayer(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+        from .models import ApprovedPassage
+
+        passages = ApprovedPassage.objects.filter(
+            source_lang="Ge'ez", target_lang="Amharic"
+        )
+        self.assertGreaterEqual(passages.count(), 1)
+        for passage in passages:
+            self.assertEqual(
+                passage.approved_translation, CANONICAL_LORDS_PRAYER_AMHARIC
+            )
+        self.assertIn("ኃይል ክብር ምስጋና", CANONICAL_LORDS_PRAYER_AMHARIC)
+        self.assertTrue(CANONICAL_LORDS_PRAYER_AMHARIC.endswith("አሜን።"))
+
+    def test_exact_match_returns_approved_text_without_calling_llm(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        with patch.object(translation_service, "translate_with_gemini",
+                          side_effect=AssertionError("LLM must not be called")), \
+             patch.object(translation_service, "translate_with_groq",
+                          side_effect=AssertionError("LLM must not be called")):
+            result = translate_flexible(GE_EZ_LORDS_PRAYER, "Ge'ez", "Amharic")
+        self.assertEqual(result, CANONICAL_LORDS_PRAYER_AMHARIC)
+
+    def test_exact_match_ignores_punctuation_and_spacing(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        noisy = GE_EZ_LORDS_PRAYER.replace("።", " ።  ").replace("\n", "   ")
+        with patch.object(translation_service, "translate_with_gemini",
+                          side_effect=AssertionError("LLM must not be called")):
+            result = translate_flexible(noisy, "Ge'ez", "Amharic")
+        self.assertEqual(result, CANONICAL_LORDS_PRAYER_AMHARIC)
+
+    def test_fuzzy_match_tolerates_ocr_noise(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC, find_canonical_match
+
+        ocr_noisy = (
+            GE_EZ_LORDS_PRAYER
+            .replace("አቡነ", "አቡነ")
+            .replace("ይቀደስ", "ይቀደስ")
+            .replace("መንግሥትከ", "መንግሥትከ")
+            .replace("የዕለተ", "የዕለት")
+            .replace("እንጀራነ", "እንጀራነ")
+            .replace("ወይቅር", "ወይኅር")
+            .replace("ኃጣውኢነ", "ሐጣውኢነ")
+            .replace("።", " ። ")
+        )
+        match = find_canonical_match(ocr_noisy, "Ge'ez", "Amharic")
+        self.assertIsNotNone(match)
+        self.assertEqual(match.match_type, "fuzzy")
+        self.assertEqual(match.approved_translation, CANONICAL_LORDS_PRAYER_AMHARIC)
+
+        with patch.object(translation_service, "translate_with_gemini",
+                          side_effect=AssertionError("LLM must not be called")):
+            self.assertEqual(
+                translate_flexible(ocr_noisy, "Ge'ez", "Amharic"),
+                CANONICAL_LORDS_PRAYER_AMHARIC,
+            )
+
+    def test_divergent_lords_prayer_recension_still_matches(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        recension = (
+            "አቡነ ዘበሰማያት ይቀደስ ስምከ። ትምጣ መንግሥትከ። "
+            "ይሁን ፈቃድከ በሰማይ እንደ ኾነች እንዲሁም በምድር። "
+            "የዕለተ እንጀራነ ስጠን ዛሬ። ወይቅር ለነ ኃጣውኢነ "
+            "እንዘ እንም ይቅር ንሕን ወለ ያገቡን። "
+            "ወኢትአግብነን እነ ወደ ፈተና አላ አድነን እምኩሉ እኩል። አሜን።"
+        )
+        with patch.object(translation_service, "translate_with_gemini",
+                          side_effect=AssertionError("LLM must not be called")):
+            self.assertEqual(
+                translate_flexible(recension, "Ge'ez", "Amharic"),
+                CANONICAL_LORDS_PRAYER_AMHARIC,
+            )
+
+    def test_short_fragment_does_not_return_whole_prayer(self):
+        from .canonical import find_canonical_match
+
+        self.assertIsNone(find_canonical_match("አቡነ ዘበሰማያት", "Ge'ez", "Amharic"))
+
+    def test_unrelated_text_does_not_match_canonical(self):
+        from .canonical import find_canonical_match
+
+        self.assertIsNone(
+            find_canonical_match("ሰላም ለኪ እመቤታችን", "Ge'ez", "Amharic")
+        )
+
+    def test_stream_returns_canonical_text_without_calling_provider(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        with patch.object(translation_service, "translate_stream_with_gemini",
+                          side_effect=AssertionError("LLM must not be called")), \
+             patch.object(translation_service, "translate_stream_with_groq",
+                          side_effect=AssertionError("LLM must not be called")):
+            output = "".join(
+                translate_stream_flexible(GE_EZ_LORDS_PRAYER, "Ge'ez", "Amharic")
+            )
+        self.assertEqual(output, CANONICAL_LORDS_PRAYER_AMHARIC)
+
+    def test_endpoint_reports_canonical_provider(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        response = self.client.post(
+            "/api/translate-flexible/",
+            {"text": GE_EZ_LORDS_PRAYER, "source": "Ge'ez", "target": "Amharic"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["translation"], CANONICAL_LORDS_PRAYER_AMHARIC)
+        self.assertEqual(response.json()["provider"], "canonical")
+
+    def test_prompt_guides_against_word_by_word_mirroring(self):
+        from .translation_service import build_system_prompt
+
+        prompt = build_system_prompt("Ge'ez", "Amharic")
+        self.assertIn("CANONICAL FIXED TEXTS", prompt)
+        self.assertIn("NEVER mirror Ge'ez word or clause order", prompt)
+        self.assertIn("CANONICAL FEW-SHOT", prompt)
+        self.assertIn("አባታችን ሆይ በሰማያት የምትኖር ስምህ ይቀደስ።", prompt)
+        self.assertIn("NO space before it", prompt)
+
+        english_prompt = build_system_prompt("Ge'ez", "English")
+        self.assertNotIn("CANONICAL FEW-SHOT", english_prompt)
+
+
+class EthiopicPunctuationTests(TestCase):
+    def test_space_before_ethiopic_punctuation_is_removed(self):
+        from .translation_service import normalize_ethiopic_punctuation
+
+        raw = "ስምህ ይቀደስ ። ትምጣ መንግሥትህ ።  አሜን ።"
+        self.assertEqual(
+            normalize_ethiopic_punctuation(raw),
+            "ስምህ ይቀደስ። ትምጣ መንግሥትህ። አሜን።",
+        )
+
+    def test_sanitize_drops_injected_exclamation_for_religious_text(self):
+        from .canonical import CANONICAL_LORDS_PRAYER_AMHARIC
+
+        bad = (
+            "በሰማያት የምትኖር አባታችን ሆይ! ስምህ ይቀደስ ። ትምጣ "
+            "መንግሥትህ ። አሜን ።!"
+        )
+        cleaned = sanitize_translation_text(bad, drop_exclamations=True)
+        self.assertEqual(cleaned, "በሰማያት የምትኖር አባታችን ሆይ ስምህ ይቀደስ። ትምጣ መንግሥትህ። አሜን።")
+        self.assertNotIn("!", cleaned)
+        self.assertNotIn("አበሳችንን", CANONICAL_LORDS_PRAYER_AMHARIC)
+
+    def test_stream_normalizes_punctuation_split_across_chunks(self):
+        self.assertEqual(
+            _collect(["ስምህ ይቀደስ ", "። ", "ትምጣ መንግሥትህ ", "።"]),
+            "ስምህ ይቀደስ። ትምጣ መንግሥትህ።",
+        )
+

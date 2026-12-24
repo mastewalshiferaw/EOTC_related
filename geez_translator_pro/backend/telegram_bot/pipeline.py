@@ -8,6 +8,7 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 from django.utils import timezone
 
+from translator.canonical import find_canonical_match
 from translator.models import GezDocument
 from translator.services import perform_hybrid_ocr
 from translator.translation_service import translate_flexible
@@ -204,6 +205,13 @@ def _safe_delete_message(chat_id: int | str, message_id: int | None) -> None:
         pass
 
 
+def _provider_for(source_text: str, target_lang: str) -> str:
+    """Record canonical provenance when the reply came from an approved passage."""
+    if find_canonical_match(source_text, "Ge'ez", target_lang):
+        return 'canonical'
+    return os.getenv('LLM_PROVIDER', 'gemini')
+
+
 def process_photo_message(message: dict, user: TelegramUser) -> None:
     chat_id = message['chat']['id']
     photos = message.get('photo') or []
@@ -290,7 +298,7 @@ def process_photo_message(message: dict, user: TelegramUser) -> None:
         req.translation_text = translation
         req.output_char_count = len(translation)
         req.status = 'translated'
-        req.provider = os.getenv('LLM_PROVIDER', 'gemini')
+        req.provider = _provider_for(ocr_text, user.target_lang)
         req.save(update_fields=['input_char_count', 'ocr_text', 'translation_text', 'output_char_count', 'status', 'provider'])
         user.record_request(window_seconds=_window_seconds())
 
@@ -364,7 +372,7 @@ def process_text_message(message: dict, user: TelegramUser) -> None:
         req.translation_text = translation
         req.output_char_count = len(translation)
         req.status = 'translated'
-        req.provider = os.getenv('LLM_PROVIDER', 'gemini')
+        req.provider = _provider_for(source_text, user.target_lang)
         req.save(update_fields=['translation_text', 'output_char_count', 'status', 'provider'])
         user.record_request(window_seconds=_window_seconds())
 
@@ -446,7 +454,7 @@ def process_callback_query(callback_query: dict) -> None:
                 translation_text=translation,
                 input_char_count=len(original.ocr_text),
                 output_char_count=len(translation),
-                provider=os.getenv('LLM_PROVIDER', 'gemini'),
+                provider=_provider_for(original.ocr_text, target_lang),
                 status='translated',
             )
             reply = _format_translation_reply(original.ocr_text, translation, target_lang)
