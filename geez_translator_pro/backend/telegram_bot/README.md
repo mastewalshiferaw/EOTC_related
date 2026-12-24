@@ -1,7 +1,7 @@
 # Telegram Bot MVP (አስተርእየ ቃል)
 
-This bot lets users send a Ge'ez manuscript photo in Telegram and receive:
-1. OCR-extracted Ge'ez text (deterministic pipeline, no LLM in OCR)
+This bot lets users send **Ge'ez text** or a **Ge'ez manuscript photo** in Telegram and receive:
+1. Source text (typed directly, or OCR-extracted from a photo via the deterministic pipeline, no LLM in OCR)
 2. Translation to Amharic / English / Ge'ez
 3. A "Save to workspace" action that stores the result as a `GezDocument`
 
@@ -80,6 +80,7 @@ python manage.py set_telegram_webhook --delete
 - `/start` - intro + language picker
 - `/lang` - choose target language (Amharic / English / Ge'ez)
 - `/help` - usage and privacy notes
+- Text message - translates typed Ge'ez text to your target language
 - Photo message - OCR + translation reply
 - Inline buttons after translation:
   - `To <lang>` - re-translate the same OCR text without re-OCR

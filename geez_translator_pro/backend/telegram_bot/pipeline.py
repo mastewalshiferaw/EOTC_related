@@ -101,9 +101,9 @@ def _result_keyboard(request_id: int, current_target: str) -> dict:
 def _help_text() -> str:
     return (
         "አስተርእየ ቃል — Ge'ez Translator Bot\n\n"
-        "Send a clear, tightly cropped photo of a Ge'ez manuscript line/column.\n\n"
+        "Send Ge'ez text directly, OR a clear, tightly cropped photo of a Ge'ez manuscript line/column.\n\n"
         "What I do:\n"
-        "1. Extract Ge'ez text (OCR)\n"
+        "1. Read Ge'ez text (typed text or OCR from a photo)\n"
         "2. Translate it to your chosen language\n"
         "3. Let you save the result to your workspace\n\n"
         "Commands:\n"
@@ -316,6 +316,74 @@ def process_photo_message(message: dict, user: TelegramUser) -> None:
         send_message(chat_id, f"Sorry, I couldn't process that image. ({str(exc)[:200]})")
 
 
+def process_text_message(message: dict, user: TelegramUser) -> None:
+    """Translate text typed/sent directly in Telegram (source defaults to Ge'ez)."""
+    chat_id = message['chat']['id']
+    source_text = (message.get('text') or '').strip()
+
+    if not source_text:
+        return
+
+    if not user.can_make_request(limit=_rate_limit(), window_seconds=_window_seconds()):
+        BotRequest.objects.create(
+            user=user,
+            telegram_update_id=message.get('message_id'),
+            message_kind='text',
+            source_lang="Ge'ez",
+            target_lang=user.target_lang,
+            input_char_count=len(source_text),
+            status='rate_limited',
+        )
+        send_message(chat_id, "Rate limit reached. Please try again later (limit resets hourly).")
+        return
+
+    req = BotRequest.objects.create(
+        user=user,
+        telegram_update_id=message.get('message_id'),
+        message_kind='text',
+        source_lang="Ge'ez",
+        target_lang=user.target_lang,
+        ocr_text=source_text,
+        input_char_count=len(source_text),
+        status='received',
+    )
+
+    status_message_id = None
+    stop_typing = threading.Event()
+    try:
+        try:
+            status_msg = send_message(chat_id, f"⏳ Translating to {user.target_lang}, please wait...")
+            status_message_id = (status_msg or {}).get('message_id')
+        except Exception:
+            status_message_id = None
+
+        _start_typing_ticker(chat_id, stop_typing)
+        translation = translate_flexible(source_text, "Ge'ez", user.target_lang) or ''
+        translation = translation.strip()
+
+        req.translation_text = translation
+        req.output_char_count = len(translation)
+        req.status = 'translated'
+        req.provider = os.getenv('LLM_PROVIDER', 'gemini')
+        req.save(update_fields=['translation_text', 'output_char_count', 'status', 'provider'])
+        user.record_request(window_seconds=_window_seconds())
+
+        stop_typing.set()
+        _safe_delete_message(chat_id, status_message_id)
+
+        reply = f"Ge'ez (sent text):\n{source_text}\n\n{user.target_lang} translation:\n{translation}"
+        _send_long_reply(chat_id, reply, reply_markup=_result_keyboard(req.id, user.target_lang))
+
+    except Exception as exc:
+        stop_typing.set()
+        _safe_delete_message(chat_id, status_message_id)
+        logger.exception("Telegram text translation failed")
+        req.status = 'error'
+        req.error_message = str(exc)[:1000]
+        req.save(update_fields=['status', 'error_message'])
+        send_message(chat_id, f"Sorry, I couldn't translate that text. ({str(exc)[:200]})")
+
+
 def process_callback_query(callback_query: dict) -> None:
     callback_id = callback_query.get('id')
     from_user = callback_query.get('from', {}) or {}
@@ -480,10 +548,15 @@ def process_update(update: dict) -> None:
         process_photo_message(message, user)
         return
 
-    if text:
+    if text.startswith('/'):
         send_message(
             chat_id,
-            "Send a Ge'ez manuscript photo to translate. Use /lang to choose target language, or /help for tips.",
+            "Unknown command. Send Ge'ez text or a photo to translate, or /help for tips.",
             reply_markup=_lang_keyboard(user.target_lang),
         )
+        return
+
+    if text:
+        process_text_message(message, user)
+        return
     # Ignore other message types silently.

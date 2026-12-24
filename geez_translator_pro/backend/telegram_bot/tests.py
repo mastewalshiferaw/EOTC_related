@@ -103,7 +103,7 @@ class TelegramPipelineTests(TestCase):
             process_update(_text_update(text='/start'))
         self.assertTrue(mock_send.called)
         args, kwargs = mock_send.call_args
-        self.assertIn("Send a clear, tightly cropped photo", args[1])
+        self.assertIn("Send Ge'ez text directly", args[1])
         self.assertIn('reply_markup', kwargs)
 
     def test_lang_command_sends_keyboard(self):
@@ -240,8 +240,24 @@ class TelegramPipelineTests(TestCase):
             process_update(_text_update(chat_id=1001, text='/start'))
         mock_send.assert_not_called()
 
-    def test_non_photo_text_prompts_user(self):
-        with patch('telegram_bot.pipeline.send_message') as mock_send:
-            process_update(_text_update(text='hello there'))
+    def test_text_message_is_translated(self):
+        with patch('telegram_bot.pipeline.send_chat_action'), \
+             patch('telegram_bot.pipeline.delete_message'), \
+             patch('telegram_bot.pipeline.translate_flexible', return_value='ሰላም ልጄ') as mock_translate, \
+             patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(_text_update(text='ሰላም ለኪ'))
+
+        mock_translate.assert_called_once_with('ሰላም ለኪ', "Ge'ez", 'Amharic')
         sent_texts = [call.args[1] for call in mock_send.call_args_list]
-        self.assertTrue(any('Send a Ge\'ez manuscript photo' in t for t in sent_texts))
+        self.assertTrue(any('Ge\'ez (sent text):' in t and 'ሰላም ልጄ' in t for t in sent_texts))
+        req = BotRequest.objects.get()
+        self.assertEqual(req.message_kind, 'text')
+        self.assertEqual(req.ocr_text, 'ሰላም ለኪ')
+        self.assertEqual(req.translation_text, 'ሰላም ልጄ')
+        self.assertEqual(req.status, 'translated')
+
+    def test_unknown_command_prompts_user(self):
+        with patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(_text_update(text='/unknown'))
+        sent_texts = [call.args[1] for call in mock_send.call_args_list]
+        self.assertTrue(any('Unknown command' in t for t in sent_texts))
