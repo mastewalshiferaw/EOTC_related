@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import threading
@@ -82,12 +83,20 @@ def get_or_create_user(message: dict) -> TelegramUser:
     return user
 
 
+def _mini_app_url() -> str:
+    return (getattr(settings, 'TELEGRAM_MINI_APP_URL', '') or '').strip()
+
+
 def _lang_keyboard(selected: str | None = None) -> dict:
     buttons = []
     for lang in SUPPORTED_TARGET_LANGS:
         label = f"✓ {lang}" if lang == selected else lang
         buttons.append({'text': label, 'callback_data': f'lang:{lang}'})
-    return {'inline_keyboard': [buttons]}
+    rows = [buttons]
+    mini_app_url = _mini_app_url()
+    if mini_app_url:
+        rows.append([{'text': 'Crop & Edit Mini App', 'web_app': {'url': mini_app_url}}])
+    return {'inline_keyboard': rows}
 
 
 def _result_keyboard(request_id: int, current_target: str) -> dict:
@@ -109,6 +118,7 @@ def _help_text() -> str:
         "3. Let you save the result to your workspace\n\n"
         "Commands:\n"
         "/start - show this message\n"
+        "/app - open the Crop & Edit Mini App\n"
         "/lang - choose target language (Amharic/English/Ge'ez)\n"
         "/help - usage & privacy\n\n"
         "Tips: crop close to the text, avoid shadows, and send one column at a time for best OCR.\n\n"
@@ -130,6 +140,21 @@ def handle_lang(chat_id: int | str, user: TelegramUser) -> None:
         chat_id,
         f"Choose target language (current: {user.target_lang}):",
         reply_markup=_lang_keyboard(user.target_lang),
+    )
+
+
+def handle_app(chat_id: int | str) -> None:
+    mini_app_url = _mini_app_url()
+    if not mini_app_url:
+        send_message(
+            chat_id,
+            "The Crop & Edit Mini App is not configured yet (TELEGRAM_MINI_APP_URL is empty).",
+        )
+        return
+    send_message(
+        chat_id,
+        "Open the Mini App to crop your manuscript photo, review & edit the extracted Ge'ez text, and translate:",
+        reply_markup={'inline_keyboard': [[{'text': 'Open Crop & Edit Mini App', 'web_app': {'url': mini_app_url}}]]},
     )
 
 
@@ -540,6 +565,13 @@ def process_update(update: dict) -> None:
     if text.startswith('/lang'):
         handle_lang(chat_id, user)
         return
+    if text.startswith('/app'):
+        handle_app(chat_id)
+        return
+
+    if message.get('web_app_data'):
+        process_web_app_data(message, user)
+        return
 
     if message.get('photo'):
         process_photo_message(message, user)
@@ -568,3 +600,85 @@ def process_update(update: dict) -> None:
         process_text_message(message, user)
         return
     # Ignore other message types silently.
+
+
+def save_mini_app_submission(
+    user: TelegramUser,
+    source_lang: str,
+    target_lang: str,
+    source_text: str,
+    translation: str,
+    action: str = 'send',
+) -> dict:
+    """Persist a Mini App translation and optionally send it to chat and/or save to workspace."""
+    req = BotRequest.objects.create(
+        user=user,
+        message_kind='mini_app',
+        source_lang=source_lang,
+        target_lang=target_lang,
+        ocr_text=source_text,
+        translation_text=translation,
+        input_char_count=len(source_text),
+        output_char_count=len(translation),
+        provider=_provider_for(source_text, target_lang),
+        status='translated',
+    )
+
+    doc_id = None
+    if action in ('save', 'both'):
+        title = f"Telegram Mini App {timezone.now().strftime('%Y-%m-%d %H:%M')}"
+        doc = GezDocument(
+            title=title,
+            extracted_geez_text=source_text,
+            translated_text=translation,
+        )
+        doc.file.save(
+            f"telegram_miniapp_{req.id}.txt",
+            ContentFile(source_text.encode('utf-8')),
+            save=False,
+        )
+        doc.save()
+        doc_id = doc.id
+        req.status = 'saved'
+        req.save(update_fields=['status'])
+
+    sent_to_chat = False
+    if action in ('send', 'both'):
+        reply = _format_translation_reply(source_text, translation, target_lang)
+        _send_long_reply(user.chat_id, reply, reply_markup=_result_keyboard(req.id, target_lang))
+        sent_to_chat = True
+
+    return {
+        'request_id': req.id,
+        'document_id': doc_id,
+        'sent_to_chat': sent_to_chat,
+    }
+
+
+def process_web_app_data(message: dict, user: TelegramUser) -> None:
+    """Handle Telegram Reply-Keyboard web_app_data payloads."""
+    raw_data = ((message.get('web_app_data') or {}).get('data') or '').strip()
+    if not raw_data:
+        return
+    try:
+        payload = json.loads(raw_data)
+    except ValueError:
+        send_message(user.chat_id, "Could not parse Mini App payload.")
+        return
+
+    source_text = (payload.get('source_text') or '').strip()
+    translation = (payload.get('translation') or '').strip()
+    source_lang = (payload.get('source_lang') or "Ge'ez").strip()
+    target_lang = (payload.get('target_lang') or user.target_lang or 'Amharic').strip()
+    if not source_text or not translation:
+        send_message(user.chat_id, "Mini App payload was missing text or translation.")
+        return
+
+    save_mini_app_submission(
+        user=user,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        source_text=source_text,
+        translation=translation,
+        action='send',
+    )

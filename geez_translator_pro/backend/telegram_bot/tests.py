@@ -261,3 +261,141 @@ class TelegramPipelineTests(TestCase):
             process_update(_text_update(text='/unknown'))
         sent_texts = [call.args[1] for call in mock_send.call_args_list]
         self.assertTrue(any('Unknown command' in t for t in sent_texts))
+
+    def test_app_command_with_mini_app_url(self):
+        with override_settings(TELEGRAM_MINI_APP_URL='https://example.com/tg'), \
+             patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(_text_update(text='/app'))
+        mock_send.assert_called_once()
+        markup = mock_send.call_args.kwargs['reply_markup']
+        self.assertEqual(
+            markup['inline_keyboard'][0][0]['web_app'],
+            {'url': 'https://example.com/tg'},
+        )
+
+    def test_app_command_without_mini_app_url(self):
+        with override_settings(TELEGRAM_MINI_APP_URL=''), \
+             patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(_text_update(text='/app'))
+        mock_send.assert_called_once()
+        self.assertIn('not configured', mock_send.call_args.args[1])
+
+    def test_start_includes_mini_app_button_when_configured(self):
+        with override_settings(TELEGRAM_MINI_APP_URL='https://example.com/tg'), \
+             patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(_text_update(text='/start'))
+        markup = mock_send.call_args.kwargs['reply_markup']
+        self.assertEqual(len(markup['inline_keyboard']), 2)
+        self.assertEqual(
+            markup['inline_keyboard'][1][0]['web_app'],
+            {'url': 'https://example.com/tg'},
+        )
+
+    def test_web_app_data_saves_request_and_replies(self):
+        update = {
+            'update_id': 99,
+            'message': {
+                'message_id': 15,
+                'chat': {'id': 111222, 'type': 'private'},
+                'from': {'id': 111222, 'first_name': 'Abebe', 'username': 'abebe'},
+                'web_app_data': {
+                    'data': json.dumps({
+                        'source_lang': "Ge'ez",
+                        'target_lang': 'Amharic',
+                        'source_text': 'ሰላም ለኪ',
+                        'translation': 'ሰላም ላንቺ',
+                    }),
+                    'button_text': 'Open App',
+                },
+            },
+        }
+        with patch('telegram_bot.pipeline.send_message') as mock_send:
+            process_update(update)
+
+        mock_send.assert_called_once()
+        req = BotRequest.objects.get()
+        self.assertEqual(req.message_kind, 'mini_app')
+        self.assertEqual(req.ocr_text, 'ሰላም ለኪ')
+        self.assertEqual(req.translation_text, 'ሰላም ላንቺ')
+
+
+def _signed_init_data(user_dict: dict, bot_token: str = 'test-bot-token') -> str:
+    import hashlib
+    import hmac
+    import time
+    from urllib.parse import urlencode
+
+    fields = {
+        'auth_date': str(int(time.time())),
+        'query_id': 'AAHdF6IQAAAAAN0XohDhrOrc',
+        'user': json.dumps(user_dict, separators=(',', ':')),
+    }
+    data_check_string = '\n'.join(f'{k}={v}' for k, v in sorted(fields.items()))
+    secret_key = hmac.new(b'WebAppData', bot_token.encode('utf-8'), hashlib.sha256).digest()
+    fields['hash'] = hmac.new(secret_key, data_check_string.encode('utf-8'), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+class TelegramMiniAppTests(TestCase):
+    def test_verify_telegram_init_data_valid_and_tampered(self):
+        from telegram_bot.bot_api import verify_telegram_init_data
+
+        init_data = _signed_init_data({'id': 111222, 'first_name': 'Abebe', 'username': 'abebe'})
+        parsed = verify_telegram_init_data(init_data, bot_token='test-bot-token')
+        self.assertEqual(parsed['user']['id'], 111222)
+
+        with self.assertRaises(ValueError):
+            verify_telegram_init_data(init_data + 'tamper', bot_token='test-bot-token')
+
+        with self.assertRaises(ValueError):
+            verify_telegram_init_data('user=%7B%7D', bot_token='test-bot-token')
+
+    def test_mini_app_submit_send_and_save(self):
+        init_data = _signed_init_data({'id': 111222, 'first_name': 'Abebe', 'username': 'abebe'})
+        with override_settings(TELEGRAM_BOT_TOKEN='test-bot-token', TELEGRAM_ALLOWED_CHAT_IDS=''), \
+             patch('telegram_bot.pipeline.send_message') as mock_send:
+            res_send = self.client.post(
+                '/api/telegram/mini-app/submit/',
+                data=json.dumps({
+                    'initData': init_data,
+                    'source_lang': "Ge'ez",
+                    'target_lang': 'Amharic',
+                    'source_text': 'ሰላም ለኪ',
+                    'translation': 'ሰላም ላንቺ',
+                    'action': 'send',
+                }),
+                content_type='application/json',
+            )
+            self.assertEqual(res_send.status_code, 200)
+            self.assertTrue(res_send.json()['sent_to_chat'])
+            mock_send.assert_called_once()
+
+            res_save = self.client.post(
+                '/api/telegram/mini-app/submit/',
+                data=json.dumps({
+                    'initData': init_data,
+                    'source_lang': "Ge'ez",
+                    'target_lang': 'Amharic',
+                    'source_text': 'በስመ አብ',
+                    'translation': 'በአብ ስም',
+                    'action': 'save',
+                }),
+                content_type='application/json',
+            )
+            self.assertEqual(res_save.status_code, 200)
+            self.assertIsNotNone(res_save.json()['document_id'])
+            self.assertEqual(GezDocument.objects.count(), 1)
+            self.assertEqual(BotRequest.objects.count(), 2)
+
+    def test_mini_app_submit_rejects_invalid_init_data(self):
+        with override_settings(TELEGRAM_BOT_TOKEN='test-bot-token'):
+            res = self.client.post(
+                '/api/telegram/mini-app/submit/',
+                data=json.dumps({
+                    'initData': 'auth_date=1&hash=deadbeef',
+                    'source_text': 'ሰላም',
+                    'translation': 'ሰላም',
+                }),
+                content_type='application/json',
+            )
+        self.assertEqual(res.status_code, 403)

@@ -1,8 +1,9 @@
 import time
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 
-from telegram_bot.bot_api import delete_webhook, get_updates
+from telegram_bot.bot_api import delete_webhook, get_updates, set_chat_menu_button
 from telegram_bot.pipeline import process_update
 
 
@@ -23,6 +24,14 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('Webhook deleted (polling mode requires no webhook).'))
         except Exception as exc:
             self.stdout.write(self.style.WARNING(f'Could not delete webhook (continuing): {exc}'))
+
+        mini_app_url = (getattr(settings, 'TELEGRAM_MINI_APP_URL', '') or '').strip()
+        if mini_app_url.startswith('https://'):
+            try:
+                set_chat_menu_button(mini_app_url=mini_app_url)
+                self.stdout.write(self.style.SUCCESS(f'Chat menu button set to Mini App ({mini_app_url}).'))
+            except Exception as exc:
+                self.stdout.write(self.style.WARNING(f'Could not set chat menu button (continuing): {exc}'))
 
         self.stdout.write(self.style.SUCCESS('Telegram polling started. Press Ctrl+C to stop.'))
         offset = None

@@ -77,7 +77,8 @@ python manage.py set_telegram_webhook --delete
 
 ## Bot commands / actions
 
-- `/start` - intro + language picker
+- `/start` - intro + language picker (+ Mini App button when `TELEGRAM_MINI_APP_URL` is set)
+- `/app` - open the Crop & Edit Mini App (`/tg`)
 - `/lang` - choose target language (Amharic / English / Ge'ez)
 - `/help` - usage and privacy notes
 - Text message - translates typed Ge'ez text to your target language
@@ -85,6 +86,15 @@ python manage.py set_telegram_webhook --delete
 - Inline buttons after translation:
   - `To <lang>` - re-translate the same OCR text without re-OCR
   - `Save to workspace` - saves OCR + translation as `translator.GezDocument`
+
+## Telegram Mini App (`/tg`)
+
+The Next.js `/tg` route provides an in-Telegram **Crop → Review & Edit → Translate** workflow so users can crop manuscript photos, fix any OCR characters before calling the LLM, and then copy, save to workspace, or send the result back to chat.
+
+To enable it:
+1. Deploy the frontend with HTTPS and set `TELEGRAM_MINI_APP_URL=https://<your-frontend-host>/tg` in `backend/.env`.
+2. Run `python manage.py set_telegram_webhook --url https://<your-backend-host>/api/telegram/webhook/` (or `python manage.py telegram_poll` for local dev) to register the chat menu button.
+3. The Mini App authenticates **Send to Chat** and **Save** requests via `POST /api/telegram/mini-app/submit/` using Telegram WebApp `initData` HMAC-SHA256 verification.
 
 ## Guardrails (MVP)
 
@@ -97,8 +107,7 @@ python manage.py set_telegram_webhook --delete
 
 ## Known MVP limits / next steps
 
-- No cropping UI in Telegram (users should send tight crops). Next: server-side auto-crop/deskew.
-- No streaming to Telegram (batch translation is used; Telegram can't render token streams nicely).
+- No streaming to Telegram (batch translation is used in chat; the Mini App `/tg` streams tokens).
 - "Save to workspace" currently creates `GezDocument` records. Next: link to the Verified Edition project/line model when that feature lands.
 - Background thread processing is simple; for higher scale move to a real task queue.
 - Group chats/albums are intentionally ignored in MVP.

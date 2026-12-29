@@ -147,6 +147,7 @@ else:
 # Telegram bot integration (optional). The bot is inactive unless TELEGRAM_BOT_TOKEN is set.
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+TELEGRAM_MINI_APP_URL = os.getenv("TELEGRAM_MINI_APP_URL", "").strip()
 # Comma-separated chat IDs allowed to use the bot. Empty = allow all chats.
 TELEGRAM_ALLOWED_CHAT_IDS = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "")
 TELEGRAM_RATE_LIMIT_PER_HOUR = int(os.getenv("TELEGRAM_RATE_LIMIT_PER_HOUR", "10"))
